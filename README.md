@@ -80,6 +80,17 @@ cd src
 uv run ./data_obtaining_and_preprocessing/download_dataset_preprocessed.py
 ```
 
+Then convert the jsonl datasets into the Arrow files that training reads (a few minutes):
+
+```sh
+uv run -m data_obtaining_and_preprocessing.jsonl_to_arrow \
+    --dataset_path ../data/data_preprocessed/train_filtered.jsonl \
+    --output_path ../data/data_preprocessed/train_filtered.arrow
+uv run -m data_obtaining_and_preprocessing.jsonl_to_arrow \
+    --dataset_path ../data/data_preprocessed/valid.jsonl \
+    --output_path ../data/data_preprocessed/valid.arrow
+```
+
 
 
 ## Workflow Overview
@@ -159,6 +170,9 @@ The Dataset class expects a jsonl file with the following structure:
 You also need to add your keyboard layout to `grid_name_to_grid.json` and provide a tokenizer config (see the example in `tokenizers\keyboard\ru.json`)
 
 You may want to clean the data from outliers and errors  using `src\data_obtaining_and_preprocessing\filter_dataset.py`
+
+Training reads an Arrow version of the jsonl file (`dataset_paths` in `configs/train.yaml`); create it with `src\data_obtaining_and_preprocessing\jsonl_to_arrow.py`.
+The Arrow file stores `x`, `y`, and `t` as separate variable-length int16 columns. Regenerate older Arrow files containing a combined `xyt` column before training.
 
 <!-- **TODO: This section needs more details.** -->
 

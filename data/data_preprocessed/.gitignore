@@ -26,3 +26,5 @@
 /med_getter.pkl
 /trajectory_features_statistics.json
 /test_raw_pred___best_model__2023_11_04__18_31_37__0.02530_default_switch_2.pt__best_model__2023_11_05__07_55_13__0.02516_extra_switch_2__with_pad_cutting.pt.pkl
+/*.arrow
+/*.arrow.tmp

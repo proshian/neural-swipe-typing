@@ -10,7 +10,7 @@ from typing import List
 import logging
 
 import torch
-from lightning import Trainer
+from lightning import LightningDataModule, Trainer
 from lightning.pytorch.callbacks import Callback, EarlyStopping, ModelCheckpoint
 from lightning.pytorch import seed_everything
 from torch.utils.data import DataLoader
@@ -19,7 +19,7 @@ import hydra
 from hydra.core.hydra_config import HydraConfig
 from omegaconf import DictConfig, OmegaConf
 
-from dataset import CollateFn, SwipeDataset, SwipeDatasetSubset
+from arrow_dataset import ArrowSwipeDataset, BatchFeatureBuilder, identity_function
 from ns_tokenizers import CharLevelTokenizerv2, KeyboardTokenizer
 from feature_extraction.swipe_feature_extractor_factory import swipe_feature_extractor_factory
 from feature_extraction.swipe_feature_extractors import MultiFeatureExtractor, TrajectoryFeatureExtractor
@@ -247,6 +247,43 @@ class _UniqueCheckpoint(ModelCheckpoint):
     """
 
 
+class GpuFeaturesDataModule(LightningDataModule):
+    """Wraps the Arrow loaders; features are computed on the device after the batch transfer."""
+    def __init__(self, train_loader: DataLoader, val_loader: DataLoader,
+                 batch_feature_builder: BatchFeatureBuilder) -> None:
+        super().__init__()
+        self._train_loader = train_loader
+        self._val_loader = val_loader
+        self.batch_feature_builder = batch_feature_builder
+
+    def train_dataloader(self) -> DataLoader:
+        return self._train_loader
+
+    def val_dataloader(self) -> DataLoader:
+        return self._val_loader
+
+    def on_after_batch_transfer(self, batch, dataloader_idx: int):
+        return self.batch_feature_builder(batch)
+
+
+def get_dataloaders(cfg: DictConfig, original_cwd: str,
+                    word_tokenizer: CharLevelTokenizerv2) -> tuple[DataLoader, DataLoader]:
+    """Loaders of raw trajectory batches from the memory-mapped Arrow datasets."""
+    num_workers = cfg.dataloader_num_workers
+    loaders = []
+    for split, batch_size, shuffle in (("train", cfg.train_batch_size, True),
+                                       ("val", cfg.val_batch_size, False)):
+        arrow_path = resolve_path(cfg.dataset_paths[split], original_cwd)
+        if not Path(arrow_path).exists():
+            raise FileNotFoundError(f"{split} dataset {arrow_path} not found.")
+        dataset = ArrowSwipeDataset(arrow_path, word_tokenizer, grid_name=cfg.grid_name)
+        loaders.append(DataLoader(
+            dataset, batch_size=batch_size, shuffle=shuffle,
+            num_workers=num_workers, persistent_workers=num_workers > 0,
+            pin_memory=True, collate_fn=identity_function))
+    return loaders[0], loaders[1]
+
+
 def get_callbacks(run_dir: str, experiment_name: str, early_stopping_config: dict,
                   run_metadata: dict) -> List[Callback]:
     # Sanitize experiment name for filename (replace / with --)
@@ -363,43 +400,11 @@ def main(cfg: DictConfig) -> None:
         grid, keyboard_tokenizer, trajectory_features_statistics,
         bounding_boxes, cfg.grid_name, feature_extractor_config)
 
-    grid_name_to_swipe_feature_extractor = {cfg.grid_name: feature_extractor}
-
-    persistent_workers = cfg.dataloader_num_workers > 0
-
-    train_dataset_full = SwipeDataset(
-        data_path=resolve_path(cfg.dataset_paths.train, original_cwd),
-        word_tokenizer=word_tokenizer,
-        grid_name_to_swipe_feature_extractor=grid_name_to_swipe_feature_extractor,
-        total=cfg.get("train_total", None)
-    )
-    train_dataset = SwipeDatasetSubset(train_dataset_full, grid_name=cfg.grid_name)
-
-    val_dataset_full = SwipeDataset(
-        data_path=resolve_path(cfg.dataset_paths.val, original_cwd),
-        word_tokenizer=word_tokenizer,
-        grid_name_to_swipe_feature_extractor=grid_name_to_swipe_feature_extractor,
-        total=cfg.get("val_total", None)
-    )
-    val_dataset = SwipeDatasetSubset(val_dataset_full, grid_name=cfg.grid_name)
-
-    collate_fn = CollateFn(word_pad_idx=word_pad_idx, batch_first=False)
-
-    train_loader = DataLoader(
-        train_dataset,
-        batch_size=cfg.train_batch_size,
-        shuffle=True,
-        num_workers=cfg.dataloader_num_workers,
-        persistent_workers=persistent_workers,
-        collate_fn=collate_fn)
-
-    val_loader = DataLoader(
-        val_dataset,
-        batch_size=cfg.val_batch_size,
-        shuffle=False,
-        num_workers=cfg.dataloader_num_workers,
-        persistent_workers=persistent_workers,
-        collate_fn=collate_fn)
+    train_loader, val_loader = get_dataloaders(cfg, original_cwd, word_tokenizer)
+    datamodule = GpuFeaturesDataModule(
+        train_loader, val_loader,
+        BatchFeatureBuilder(feature_extractor, word_pad_idx,
+                            eos_idx=word_tokenizer.char_to_idx['<eos>']))
 
     log_dir = resolve_path(cfg.get("log_dir", "experiments"), original_cwd)
     if resume_run_dir is not None:
@@ -522,10 +527,7 @@ def main(cfg: DictConfig) -> None:
         val_check_interval=cfg.val_check_interval
     )
 
-    trainer.fit(
-        pl_model, train_loader, val_loader,
-        ckpt_path=path_to_continue_checkpoint
-    )
+    trainer.fit(pl_model, datamodule=datamodule, ckpt_path=path_to_continue_checkpoint)
 
 
 if __name__ == "__main__":

@@ -16,10 +16,17 @@ class SwipeFeatureExtractor(nn.Module, ABC):
     and outputs a list of feature tensors.
     """
     @abstractmethod
-    def forward(self, x: Tensor, y: Tensor, t: Tensor) -> List[Tensor]:
+    def forward(self, x: Tensor, y: Tensor, t: Tensor,
+                lengths: Optional[Tensor] = None) -> List[Tensor]:
         """
         Extract features from raw coordinates and times.
         All input tensors can have shape (seq_len,) or (seq_len, batch_size, ...).
+
+        lengths: Optional[Tensor] of shape (batch_size,)
+            Number of valid points of each swipe when x, y, t are a padded batch
+            of shape (seq_len, batch_size). Lets extractors that look at
+            neighbouring points produce exactly the per-swipe result at the last
+            valid point. None means x, y, t hold a single unpadded swipe.
         """
         pass
 
@@ -32,10 +39,11 @@ class MultiFeatureExtractor(SwipeFeatureExtractor):
         super().__init__()
         self.extractors = nn.ModuleList(extractors)
 
-    def forward(self, x: Tensor, y: Tensor, t: Tensor) -> List[Tensor]:
+    def forward(self, x: Tensor, y: Tensor, t: Tensor,
+                lengths: Optional[Tensor] = None) -> List[Tensor]:
         aggregated_features: List[Tensor] = []
         for extractor in self.extractors:
-            aggregated_features.extend(extractor(x, y, t))
+            aggregated_features.extend(extractor(x, y, t, lengths))
         return aggregated_features
 
 
@@ -88,7 +96,8 @@ class TrajectoryFeatureExtractor(SwipeFeatureExtractor):
         self.acceleration_x_normalizer = acceleration_x_normalizer
         self.acceleration_y_normalizer = acceleration_y_normalizer
 
-    def _get_central_difference_derivative(self, x: Tensor, t: Tensor) -> Tensor:
+    def _get_central_difference_derivative(self, x: Tensor, t: Tensor,
+                                           lengths: Optional[Tensor] = None) -> Tensor:
         """
         Calculates dx/dt for a list of x coordinates and a list of t coordinates.
 
@@ -115,14 +124,23 @@ class TrajectoryFeatureExtractor(SwipeFeatureExtractor):
         denominator = torch.where(denominator == 0, torch.full_like(denominator, 1e-6), denominator)
 
         dx_dt[1:-1] = numerator / denominator
+
+        if lengths is not None:
+            # In a padded batch the last valid point has a (padded) right
+            # neighbour; an unpadded swipe has none, so its derivative is 0.
+            # Zeroing positions >= length - 1 reproduces the per-swipe result.
+            positions = torch.arange(x.shape[0], device=x.device).view(-1, *([1] * (x.dim() - 1)))
+            dx_dt = dx_dt.masked_fill(positions >= (lengths - 1), 0)
         return dx_dt
 
-    def forward(self, x: Tensor, y: Tensor, t: Tensor) -> List[Tensor]:
+    def forward(self, x: Tensor, y: Tensor, t: Tensor,
+                lengths: Optional[Tensor] = None) -> List[Tensor]:
         """
         Returns:
         --------
         List[Tensor]: 
             A list containing a single tensor of shape (seq_len, num_features)
+            (or (seq_len, batch_size, num_features) for a batch)
             containing the trajectory features.
         """
         x_norm, y_norm = self.x_normalizer(x), self.y_normalizer(y)
@@ -137,8 +155,8 @@ class TrajectoryFeatureExtractor(SwipeFeatureExtractor):
         is_velocities_needed = (self.include_velocities or self.include_accelerations)
 
         if is_velocities_needed:
-            dx_dt = self._get_central_difference_derivative(x, t)
-            dy_dt = self._get_central_difference_derivative(y, t)
+            dx_dt = self._get_central_difference_derivative(x, t, lengths)
+            dy_dt = self._get_central_difference_derivative(y, t, lengths)
 
         if self.include_velocities:
             traj_feats_lst.extend([
@@ -147,8 +165,8 @@ class TrajectoryFeatureExtractor(SwipeFeatureExtractor):
             ])
 
         if self.include_accelerations:
-            d2x_dt2 = self._get_central_difference_derivative(dx_dt, t)
-            d2y_dt2 = self._get_central_difference_derivative(dy_dt, t)
+            d2x_dt2 = self._get_central_difference_derivative(dx_dt, t, lengths)
+            d2y_dt2 = self._get_central_difference_derivative(dy_dt, t, lengths)
             traj_feats_lst.extend([
                 self.acceleration_x_normalizer(d2x_dt2),
                 self.acceleration_y_normalizer(d2y_dt2)
@@ -181,7 +199,9 @@ class CoordinateFunctionFeatureExtractor(SwipeFeatureExtractor):
         self.value_fn = value_fn
         self.cast_dtype = cast_dtype
 
-    def forward(self, x: Tensor, y: Tensor, t: Tensor) -> List[Tensor]:
+    def forward(self, x: Tensor, y: Tensor, t: Tensor,
+                lengths: Optional[Tensor] = None) -> List[Tensor]:
+        # Point-wise features: padding needs no special handling.
         coords = torch.stack([x, y], dim=-1)
         
         if self.cast_dtype is not None:

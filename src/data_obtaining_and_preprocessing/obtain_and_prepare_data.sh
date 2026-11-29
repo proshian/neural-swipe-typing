@@ -26,6 +26,14 @@ python -m data_obtaining_and_preprocessing.filter_dataset \
 
 rm ../data/data_preprocessed/train.jsonl
 
+python -m data_obtaining_and_preprocessing.jsonl_to_arrow \
+    --dataset_path ../data/data_preprocessed/train_filtered.jsonl \
+    --output_path ../data/data_preprocessed/train_filtered.arrow
+
+python -m data_obtaining_and_preprocessing.jsonl_to_arrow \
+    --dataset_path ../data/data_preprocessed/valid.jsonl \
+    --output_path ../data/data_preprocessed/valid.arrow
+
 python -m data_obtaining_and_preprocessing.compute_trajectory_features_statistics \
     --train_data_path ../data/data_preprocessed/train_filtered.jsonl \
     --voc_path ../data/data_preprocessed/voc.txt \
