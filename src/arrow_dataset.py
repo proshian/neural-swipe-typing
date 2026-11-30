@@ -38,16 +38,14 @@ class ArrowSwipeDataset(Dataset):
     PyTorch's TensorDict docs show the same pattern with an identity collator.
     https://docs.pytorch.org/tensordict/main/data_loading.html
     """
-    def __init__(self, arrow_path: str, word_tokenizer: CharLevelTokenizerv2,
+    def __init__(self, arrow_path: str, word_tokenizer: CharLevelTokenizerv2 | None = None,
                  grid_name: str | None = None) -> None:
         """
+        word_tokenizer: omit when only raw coordinates are needed.
         grid_name: keep only swipes of this keyboard grid (None keeps all).
         """
         self.arrow_path = arrow_path
         self._init_arrow()
-        self.pad_idx = word_tokenizer.char_to_idx['<pad>']
-        self.eos_idx = word_tokenizer.char_to_idx['<eos>']
-
         grids = self._table.column("grid_name").chunk(0)
         if grid_name is None:
             self.indices = np.arange(len(grids))
@@ -58,6 +56,10 @@ class ArrowSwipeDataset(Dataset):
                 raise ValueError(f"grid {grid_name!r} not in {arrow_path} (grids: {names})")
             self.indices = np.flatnonzero(codes == names.index(grid_name))
 
+        self.word_ids = None
+        if word_tokenizer is None:
+            return
+
         # Tokenize each distinct word once.
         word_col = self._table.column("word").chunk(0)
         if word_col.null_count > 0:
@@ -65,8 +67,9 @@ class ArrowSwipeDataset(Dataset):
         encoded = pc.dictionary_encode(word_col)
         self.word_ids = encoded.indices.to_numpy(zero_copy_only=False).astype(np.int64)
         token_seqs = [word_tokenizer.encode(w) for w in encoded.dictionary.to_pylist()]
-        max_len = max(len(s) for s in token_seqs)
-        table = np.full((len(token_seqs), max_len), self.pad_idx, dtype=np.int64)
+        max_len = max(map(len, token_seqs), default=0)
+        pad_idx = word_tokenizer.char_to_idx['<pad>']
+        table = np.full((len(token_seqs), max_len), pad_idx, dtype=np.int64)
         for i, seq in enumerate(token_seqs):
             table[i, :len(seq)] = seq
         self.token_table = table
@@ -113,7 +116,7 @@ class ArrowSwipeDataset(Dataset):
         Returns a raw batch:
             xyt:     int16 (3, batch_size, max_len), padded with each swipe's last point
             lengths: int64 (batch_size,)
-            tokens:  int64 (batch_size, max_word_len), <sos> ... <eos> <pad>...
+            tokens:  int64 (batch_size, max_word_len), present with a word tokenizer
         """
         rows = self.indices[np.asarray(idxs, dtype=np.int64)]
         lengths = self.lengths[rows]
@@ -135,12 +138,12 @@ class ArrowSwipeDataset(Dataset):
             # https://numpy.org/doc/stable/reference/generated/numpy.take.html
             np.take(values, positions, out=out, mode="clip")
         
-        word_ids = self.word_ids[rows]
-        max_word_len = int(self.token_lengths[word_ids].max())
-        tokens = self.token_table[word_ids, :max_word_len]
-        return {"xyt": torch.from_numpy(xyt),
-                "lengths": torch.from_numpy(lengths),
-                "tokens": torch.from_numpy(tokens)}
+        batch = {"xyt": torch.from_numpy(xyt), "lengths": torch.from_numpy(lengths)}
+        if self.word_ids is not None:
+            word_ids = self.word_ids[rows]
+            max_word_len = int(self.token_lengths[word_ids].max())
+            batch["tokens"] = torch.from_numpy(self.token_table[word_ids, :max_word_len])
+        return batch
 
 
 def identity_function(batch):

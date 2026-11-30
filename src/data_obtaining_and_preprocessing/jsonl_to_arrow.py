@@ -47,13 +47,13 @@ def convert_jsonl_to_arrow(jsonl_path: str, arrow_path: str,
         for values in (xs, ys, ts)
     ]
     grid = pa.array(grid_names, pa.string()).dictionary_encode()
-    table = pa.Table.from_arrays(
+    batch = pa.RecordBatch.from_arrays(
         [*coordinates, pa.array(words, pa.string()), grid], schema=ARROW_SCHEMA)
 
     tmp_path = arrow_path + ".tmp"
     with pa.OSFile(tmp_path, "wb") as sink:
         with pa.ipc.new_file(sink, ARROW_SCHEMA) as writer:
-            writer.write_table(table, max_chunksize=len(table) + 1)
+            writer.write_batch(batch)
     os.replace(tmp_path, arrow_path)
     logger.info("Wrote %d swipes (%d points) to %s", len(words), len(xs), arrow_path)
 

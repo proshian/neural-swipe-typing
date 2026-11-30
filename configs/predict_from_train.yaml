@@ -3,7 +3,7 @@ train_config_path: ???
 
 model_weights_path: ???
 
-data_path: ./data/data_preprocessed/valid.jsonl
+data_path: ./data/data_preprocessed/valid.arrow
 
 output_path: null
 

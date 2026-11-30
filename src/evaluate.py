@@ -8,6 +8,8 @@ import re
 from typing import List, Tuple, Dict, Optional
 
 import pandas as pd
+import pyarrow as pa
+import pyarrow.compute as pc
 from tqdm import tqdm
 
 from predict import PredictionResult
@@ -45,17 +47,14 @@ def read_prediction(prediction_path: str) -> PredictionResult:
     return prediction
 
 
-def get_labels_from_ds_path(dataset_path: str, 
-                            gnames_to_include: List[str]
-                            ) -> List[str]:
-    labels = []
-    with open(dataset_path, 'r', encoding='utf-8') as f:
-        for line in f:
-            line_data = json.loads(line)
-            gname = line_data['curve']['grid_name']
-            if gname in gnames_to_include:
-                labels.append(line_data['word'])
-    return labels
+def get_labels_from_ds_path(dataset_path: str, gnames_to_include: List[str]) -> List[str]:
+    with pa.memory_map(dataset_path, "r") as source:
+        table = pa.ipc.open_file(source).read_all()
+        selected = pc.is_in(table["grid_name"], value_set=pa.array(gnames_to_include, pa.string()))
+        words = table["word"].filter(selected)
+        if words.null_count:
+            raise ValueError(f"{dataset_path}: {words.null_count} selected swipes have no target word")
+        return words.to_pylist()
 
 
 def scored_preds_to_raw_preds(scored_preds: List[List[Tuple[float, str]]]

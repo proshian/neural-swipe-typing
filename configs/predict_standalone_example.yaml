@@ -19,7 +19,7 @@ vocab_path: ./data/data_preprocessed/voc.txt
 model_weights_path: ???
 output_path: ./results/predictions/pred.pkl
 
-data_path: ./data/data_preprocessed/valid.jsonl
+data_path: ./data/data_preprocessed/valid.arrow
 
 device: cpu
 

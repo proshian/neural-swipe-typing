@@ -14,7 +14,7 @@ from hydra.utils import get_original_cwd
 import hydra
 from omegaconf import DictConfig, OmegaConf
 
-from dataset import SwipeDataset, SwipeDatasetSubset
+from arrow_dataset import ArrowSwipeDataset
 from feature_extraction.swipe_feature_extractor_factory import swipe_feature_extractor_factory
 from logit_processors import VocabularyLogitProcessor
 from model import get_model_from_configs
@@ -81,22 +81,43 @@ def read_json(path: str) -> dict:
 # --- Multiprocessing Globals & Helpers ---
 # It's faster to use global objects than to use partial functions
 _worker_word_generator = None
-_worker_dataset_subset = None
+_worker_dataset = None
+_worker_feature_extractor = None
 
-def worker_init(word_generator, dataset_subset):
+def worker_init(word_generator, dataset, feature_extractor):
     """Initializes each worker process with the required objects."""
-    global _worker_word_generator, _worker_dataset_subset
+    global _worker_word_generator, _worker_dataset, _worker_feature_extractor
     _worker_word_generator = word_generator
-    _worker_dataset_subset = dataset_subset
+    _worker_dataset = dataset
+    _worker_feature_extractor = feature_extractor
+
+
+@torch.inference_mode()
+def predict_swipe(i, dataset, feature_extractor, word_generator):
+    x, y, t = dataset[i]["xyt"][:, 0].float().unbind(0)
+    return word_generator(feature_extractor(x, y, t))
 
 def worker_predict(i: int) -> List[Tuple[float, str]]:
     """The prediction function executed by each worker."""
-    ((swipe_features, _), _) = _worker_dataset_subset[i]
-    return _worker_word_generator(swipe_features)
+    return predict_swipe(i, _worker_dataset, _worker_feature_extractor, _worker_word_generator)
 # ---
 
 
-@hydra.main(version_base=None, config_path="../configs", config_name="predict")
+def predict_swipes(dataset, feature_extractor, word_generator, num_workers):
+    indices = range(len(dataset))
+    if num_workers <= 1:
+        return [predict_swipe(i, dataset, feature_extractor, word_generator)
+                for i in tqdm(indices, desc="Generating predictions (single-process)")]
+
+    ctx = get_context("spawn")
+    with ctx.Pool(processes=num_workers, initializer=worker_init,
+                  initargs=(word_generator, dataset, feature_extractor)) as pool:
+        predictions = pool.imap(worker_predict, indices)
+        return list(tqdm(predictions, total=len(dataset),
+                         desc="Generating predictions (multi-process)"))
+
+
+@hydra.main(version_base=None, config_path="../configs", config_name="predict_from_train")
 def main(cfg: DictConfig) -> None:
     original_cwd = get_original_cwd()
 
@@ -121,9 +142,8 @@ def main(cfg: DictConfig) -> None:
         cfg.output_path = f"results/predictions/{exp_name}/{data_name}/{cfg.grid_name}/{ckpt_name}.pkl"
 
     num_workers = cfg.get("num_workers", 1)
-    manager = None if num_workers <= 1 else Manager()
-
     device = torch.device(cfg.device)
+    dataset = ArrowSwipeDataset(resolve_path(cfg.data_path), grid_name=cfg.grid_name)
 
     subword_tokenizer = CharLevelTokenizerv2(resolve_path(cfg.vocab_path))
     keyboard_tokenizer = KeyboardTokenizer(resolve_path(cfg.keyboard_tokenizer_path))
@@ -143,14 +163,6 @@ def main(cfg: DictConfig) -> None:
         grid_name=cfg.grid_name,
         component_configs=feature_extractor_config
     )
-
-    dataset = SwipeDataset(
-        data_path=resolve_path(cfg.data_path),
-        word_tokenizer=subword_tokenizer,
-        grid_name_to_swipe_feature_extractor={cfg.grid_name: feature_extractor},
-        use_serialized_list=False
-    )
-    dataset_subset = SwipeDatasetSubset(dataset, cfg.grid_name)
 
     # Load all component configs
     input_embedding_config = OmegaConf.to_container(cfg.swipe_point_embedder, resolve=True)
@@ -181,8 +193,6 @@ def main(cfg: DictConfig) -> None:
 
     if num_workers > 1:
         model.share_memory()
-        dataset_subset.dataset.data_list = manager.list(dataset_subset.dataset.data_list)
-        dataset_subset.grid_idxs = manager.list(dataset_subset.grid_idxs)
 
     logit_processor = None
     if cfg.get('use_vocab_for_generation', False):
@@ -193,6 +203,8 @@ def main(cfg: DictConfig) -> None:
             max_token_id=cfg.num_classes - 1
         )
         if num_workers > 1:
+            # The manager is only needed to share one vocabulary prefix map across spawned workers.
+            manager = Manager()
             logit_processor.prefix_to_allowed_ids = manager.dict(logit_processor.prefix_to_allowed_ids)
 
     generator_params = OmegaConf.to_container(cfg.generator.params, resolve=True)
@@ -205,18 +217,7 @@ def main(cfg: DictConfig) -> None:
         generator_params=generator_params
     )
 
-    all_predictions = []
-    if num_workers > 1:
-        ctx = get_context("spawn")
-        with ctx.Pool(processes=num_workers, initializer=worker_init, initargs=(word_generator, dataset_subset)) as pool:
-            results_iterator = pool.imap(worker_predict, range(len(dataset_subset)))
-            for preds in tqdm(results_iterator, total=len(dataset_subset), desc="Generating predictions (multi-process)"):
-                all_predictions.append(preds)
-    else:
-        for i in tqdm(range(len(dataset_subset)), desc="Generating predictions (single-process)"):
-            ((swipe_features, _), _) = dataset_subset[i]
-            predictions = word_generator(swipe_features)
-            all_predictions.append(predictions)
+    all_predictions = predict_swipes(dataset, feature_extractor, word_generator, num_workers)
 
     config_dict = OmegaConf.to_container(cfg, resolve=True)
     result = PredictionResult(predictions=all_predictions, config=config_dict)

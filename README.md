@@ -80,7 +80,8 @@ cd src
 uv run ./data_obtaining_and_preprocessing/download_dataset_preprocessed.py
 ```
 
-Then convert the jsonl datasets into the Arrow files that training reads (a few minutes):
+Then convert the jsonl datasets into the Arrow files (after that jsonl is ever used) (a few minutes):
+
 
 ```sh
 uv run -m data_obtaining_and_preprocessing.jsonl_to_arrow \
@@ -89,6 +90,9 @@ uv run -m data_obtaining_and_preprocessing.jsonl_to_arrow \
 uv run -m data_obtaining_and_preprocessing.jsonl_to_arrow \
     --dataset_path ../data/data_preprocessed/valid.jsonl \
     --output_path ../data/data_preprocessed/valid.arrow
+uv run -m data_obtaining_and_preprocessing.jsonl_to_arrow \
+    --dataset_path ../data/data_preprocessed/test.jsonl \
+    --output_path ../data/data_preprocessed/test.arrow
 ```
 
 
@@ -288,9 +292,9 @@ You can also use self-contained config without inheriting from train config like
 
 ```sh
 uv run src/predict.py \
-  --config-name predict \
+  --config-name predict_standalone_example \
   model_weights_path=./model_states/model.pt \
-  data_path=./data/test.jsonl \
+  data_path=./data/data_preprocessed/test.arrow \
   encoder=conformer
 ```
 
