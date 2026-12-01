@@ -13,5 +13,5 @@ class NearestKeyGetter(nn.Module):
         self.distance_getter = DistanceGetter(
             grid, tokenizer, missing_distance_val=float('inf'))
 
-    def forward(self, coords: Tensor) -> Tensor:
-        return self.distance_getter(coords).argmin(dim=-1)
+    def forward(self, coords: Tensor, aspect_ratio: Tensor) -> Tensor:
+        return self.distance_getter(coords, aspect_ratio).argmin(dim=-1)

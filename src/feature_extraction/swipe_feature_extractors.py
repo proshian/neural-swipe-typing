@@ -17,11 +17,12 @@ class SwipeFeatureExtractor(nn.Module, ABC):
     """
     @abstractmethod
     def forward(self, x: Tensor, y: Tensor, t: Tensor,
-                lengths: Optional[Tensor] = None) -> List[Tensor]:
+                lengths: Optional[Tensor] = None, *, aspect_ratio: Tensor) -> List[Tensor]:
         """
-        Extract features from raw coordinates and times.
+        Extract features from normalized coordinates and timestamps in milliseconds.
         All input tensors can have shape (seq_len,) or (seq_len, batch_size, ...).
 
+        aspect_ratio: scalar or (batch_size,) tensor of swipe widths divided by heights.
         lengths: Optional[Tensor] of shape (batch_size,)
             Number of valid points of each swipe when x, y, t are a padded batch
             of shape (seq_len, batch_size). Lets extractors that look at
@@ -40,10 +41,10 @@ class MultiFeatureExtractor(SwipeFeatureExtractor):
         self.extractors = nn.ModuleList(extractors)
 
     def forward(self, x: Tensor, y: Tensor, t: Tensor,
-                lengths: Optional[Tensor] = None) -> List[Tensor]:
+                lengths: Optional[Tensor] = None, *, aspect_ratio: Tensor) -> List[Tensor]:
         aggregated_features: List[Tensor] = []
         for extractor in self.extractors:
-            aggregated_features.extend(extractor(x, y, t, lengths))
+            aggregated_features.extend(extractor(x, y, t, lengths, aspect_ratio=aspect_ratio))
         return aggregated_features
 
 
@@ -58,8 +59,6 @@ class TrajectoryFeatureExtractor(SwipeFeatureExtractor):
                  include_dt: bool,
                  include_velocities: bool,
                  include_accelerations: bool,
-                 x_normalizer: Callable[[Tensor], Tensor],
-                 y_normalizer: Callable[[Tensor], Tensor],
                  dt_normalizer: Callable[[Tensor], Tensor] = identity_function,
                  velocity_x_normalizer: Callable[[Tensor], Tensor] = identity_function,
                  velocity_y_normalizer: Callable[[Tensor], Tensor] = identity_function,
@@ -75,8 +74,6 @@ class TrajectoryFeatureExtractor(SwipeFeatureExtractor):
             If True, includes dx/dt and dy/dt as features.
         include_accelerations : bool
             If True, includes d²x/dt² and d²y/dt² as features.
-        coordinate_normalizer : Callable[[Tensor, Tensor], Tuple[Tensor, Tensor]]
-            Callable to normalize x and y coordinates.
         dt_normalizer : Callable[[Tensor], Tensor], optional
             Callable to normalize dt. Defaults to identity function.
         velocities_normalizer : Callable[[Tensor, Tensor], Tuple[Tensor, Tensor]], optional
@@ -88,8 +85,6 @@ class TrajectoryFeatureExtractor(SwipeFeatureExtractor):
         self.include_dt = include_dt
         self.include_velocities = include_velocities
         self.include_accelerations = include_accelerations
-        self.x_normalizer = x_normalizer
-        self.y_normalizer = y_normalizer
         self.dt_normalizer = dt_normalizer
         self.velocity_x_normalizer = velocity_x_normalizer
         self.velocity_y_normalizer = velocity_y_normalizer
@@ -134,7 +129,7 @@ class TrajectoryFeatureExtractor(SwipeFeatureExtractor):
         return dx_dt
 
     def forward(self, x: Tensor, y: Tensor, t: Tensor,
-                lengths: Optional[Tensor] = None) -> List[Tensor]:
+                lengths: Optional[Tensor] = None, *, aspect_ratio: Tensor | None = None) -> List[Tensor]:
         """
         Returns:
         --------
@@ -143,9 +138,7 @@ class TrajectoryFeatureExtractor(SwipeFeatureExtractor):
             (or (seq_len, batch_size, num_features) for a batch)
             containing the trajectory features.
         """
-        x_norm, y_norm = self.x_normalizer(x), self.y_normalizer(y)
-
-        traj_feats_lst = [x_norm, y_norm]
+        traj_feats_lst = [x, y]
 
         if self.include_dt:
             dt_from_prev  = torch.zeros_like(t)
@@ -178,33 +171,24 @@ class TrajectoryFeatureExtractor(SwipeFeatureExtractor):
 
 
 class CoordinateFunctionFeatureExtractor(SwipeFeatureExtractor):
-    def __init__(self,
-                 value_fn: Callable[[Tensor], Tensor],
-                 cast_dtype: Optional[torch.dtype] = None
-                 ) -> None:
+    def __init__(self, value_fn: Callable[[Tensor, Tensor], Tensor]) -> None:
         """
-        An adapter to make callables that accept stack(x, y) 
-        satisfy the SwipeFeatureExtractor interface.
+        An adapter to make callables that accept stacked (x, y) coordinates
+        and an aspect ratio satisfy the SwipeFeatureExtractor interface.
 
         Arguments:
         ----------
-        value_fn: Callable[[Tensor], Tensor]
-            Function accepting Tensor (N, 2) of (x, y)
-            and returning (N, feature_size).
-        cast_dtype: Optional[torch.dtype]:
-            Dtype that x and y are casted to before applying value_fn.
-            Primer use: cast to integer if value_fn is an instance of GridLookup.
+        value_fn : Callable[[Tensor, Tensor], Tensor]
+            Function accepting normalized coordinates of shape (..., 2)
+            and the layout's aspect ratio, and returning a feature tensor
+            of shape (..., feature_size).
         """
         super().__init__()
         self.value_fn = value_fn
-        self.cast_dtype = cast_dtype
 
     def forward(self, x: Tensor, y: Tensor, t: Tensor,
-                lengths: Optional[Tensor] = None) -> List[Tensor]:
+                lengths: Optional[Tensor] = None, *, aspect_ratio: Tensor) -> List[Tensor]:
         # Point-wise features: padding needs no special handling.
-        coords = torch.stack([x, y], dim=-1)
-        
-        if self.cast_dtype is not None:
-            coords = coords.to(dtype=self.cast_dtype)
-        features = self.value_fn(coords)
+        coords = torch.stack((x, y), dim=-1)
+        features = self.value_fn(coords, aspect_ratio)
         return [features]

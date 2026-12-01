@@ -63,7 +63,7 @@ class WeightsFunctionV1Softmax:
         weights = torch.nn.functional.sigmoid(sigmoid_input)
         # -inf to zero out unpresent values and have a sum of one 
         weights.masked_fill_(mask, float('-inf'))
-        return torch.nn.functional.softmax(weights, dim=1)
+        return torch.nn.functional.softmax(weights, dim=-1)
 
 
 class WeightsFunctionSigmoidNormalizedV1:
@@ -86,5 +86,5 @@ class WeightsFunctionSigmoidNormalizedV1:
         # so that they are not in pixels but use half_key_diag as a unit. 
         sigmoid_input = distances * (-self.scale) + self.bias
         sigmoidal_weights = torch.nn.functional.sigmoid(sigmoid_input)
-        weights = sigmoidal_weights / sigmoidal_weights.sum(dim=1, keepdim=True)
+        weights = sigmoidal_weights / sigmoidal_weights.sum(dim=-1, keepdim=True)
         return weights

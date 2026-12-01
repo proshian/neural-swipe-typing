@@ -4,7 +4,7 @@ Arrow-backed swipe dataset with feature extraction on the GPU.
 The file is memory-mapped, so loading takes seconds, the data is not copied
 into Python objects, and DataLoader worker processes share the same pages.
 A batch is gathered with numpy straight from the Arrow buffers
-(`ArrowSwipeDataset.__getitems__`): raw int16 trajectories padded with their
+(`ArrowSwipeDataset.__getitems__`): raw coordinate tensors padded with their
 last point, lengths and token ids. `BatchFeatureBuilder` computes features
 for the whole padded batch on the GPU.
 """
@@ -45,8 +45,9 @@ class ArrowSwipeDataset(Dataset):
         grid_name: keep only swipes of this keyboard grid (None keeps all).
         """
         self.arrow_path = arrow_path
-        self._init_arrow()
-        grids = self._table.column("grid_name").chunk(0)
+        self._table = self._read_table()
+        self._init_coordinate_buffers()
+        grids = self._table.column("layout_name").chunk(0)
         if grid_name is None:
             self.indices = np.arange(len(grids))
         else:
@@ -77,12 +78,17 @@ class ArrowSwipeDataset(Dataset):
         logger.info("Arrow dataset %s: %d swipes (grid %s), %d distinct words",
                     arrow_path, len(self.indices), grid_name, len(token_seqs))
 
-    def _init_arrow(self) -> None:
+    def _read_table(self) -> pa.Table:
         with pa.memory_map(self.arrow_path, "r") as source:
-            self._table = pa.ipc.open_file(source).read_all()
+            return pa.ipc.open_file(source).read_all()
+
+    def _init_coordinate_buffers(self) -> None:
         if not all(name in self._table.column_names for name in ("x", "y", "t")):
             raise ValueError(f"{self.arrow_path}: expected separate x, y, t columns")
         columns = [self._table.column(name) for name in ("x", "y", "t")]
+        expected_types = (pa.list_(pa.float32()), pa.list_(pa.float32()), pa.list_(pa.int32()))
+        if tuple(column.type for column in columns) != expected_types:
+            raise ValueError(f"{self.arrow_path}: expected normalized float32 x/y and int32 timestamps.")
         for column in columns:
             if column.num_chunks != 1:
                 raise ValueError(f"{self.arrow_path}: expected one record batch, got {column.num_chunks}")
@@ -103,7 +109,8 @@ class ArrowSwipeDataset(Dataset):
 
     def __setstate__(self, state: dict) -> None:
         self.__dict__.update(state)
-        self._init_arrow()
+        self._table = self._read_table()
+        self._init_coordinate_buffers()
 
     def __len__(self) -> int:
         return len(self.indices)
@@ -114,12 +121,21 @@ class ArrowSwipeDataset(Dataset):
     def __getitems__(self, idxs: Sequence[int]) -> dict[str, Tensor]:
         """
         Returns a raw batch:
-            xyt:     int16 (3, batch_size, max_len), padded with each swipe's last point
-            lengths: int64 (batch_size,)
-            tokens:  int64 (batch_size, max_word_len), present with a word tokenizer
+            x, y, t: (batch_size, max_len), normalized float32 coordinates
+                    and int32 timestamps, padded with the swipe's last point
+            lengths: (batch_size,), number of points in each swipe
+            width, height: (batch_size,), dimensions of the letter-key bounding box
+            tokens: (batch_size, max_word_len), int64, present only when
+                    a word tokenizer is provided
         """
         rows = self.indices[np.asarray(idxs, dtype=np.int64)]
         lengths = self.lengths[rows]
+
+        batch = {"lengths": torch.from_numpy(lengths)}
+        for name in ("width", "height"):
+            values = self._table.column(name).chunk(0).to_numpy()
+            batch[name] = torch.from_numpy(values[rows])
+
         max_len = int(lengths.max())
 
         # Point indices within each swipe (batch_size, max_len).
@@ -132,13 +148,12 @@ class ArrowSwipeDataset(Dataset):
         # Convert to indices in the flat coordinate arrays by adding each swipe's starting offset.
         positions += self.offsets[rows][:, None]
 
-        xyt = np.empty((3, len(rows), max_len), dtype=np.int16)
-        for values, out in zip(self.coordinates, xyt):
+        for axis, values in zip(("x", "y", "t"), self.coordinates):
+            out = np.empty(positions.shape, dtype=values.dtype)
             # Use mode="clip" to avoid the mandatory output buffering of mode="raise".
             # https://numpy.org/doc/stable/reference/generated/numpy.take.html
             np.take(values, positions, out=out, mode="clip")
-        
-        batch = {"xyt": torch.from_numpy(xyt), "lengths": torch.from_numpy(lengths)}
+            batch[axis] = torch.from_numpy(out)
         if self.word_ids is not None:
             word_ids = self.word_ids[rows]
             max_word_len = int(self.token_lengths[word_ids].max())
@@ -170,17 +185,17 @@ class BatchFeatureBuilder:
 
     @torch.no_grad()
     def __call__(self, batch: dict[str, Tensor]) -> tuple[tuple, Tensor]:
-        xyt, lengths, tokens = batch["xyt"], batch["lengths"], batch["tokens"]
-        if self._device != xyt.device:
-            self.feature_extractor.to(xyt.device)
-            self._device = xyt.device
-        _, batch_size, max_len = xyt.shape
-        x, y, t = xyt.float().transpose(1, 2).unbind(0)  # each (max_len, batch_size)
+        lengths, tokens = batch["lengths"], batch["tokens"]
+        if self._device != lengths.device:
+            self.feature_extractor.to(lengths.device)
+            self._device = lengths.device
+        x, y, t = (batch[axis].float().T for axis in ("x", "y", "t"))
 
-        features = self.feature_extractor(x, y, t, lengths)
+        aspect_ratio = batch["width"] / batch["height"]
+        features = self.feature_extractor(x, y, t, lengths, aspect_ratio=aspect_ratio)
         # Compare point indices (0, ..., max_len - 1) with each swipe's length
         # via broadcasting. As a result, True marks padded positions.
-        pad_positions = (torch.arange(max_len, device=xyt.device)[:, None]
+        pad_positions = (torch.arange(x.size(0), device=x.device)[:, None]
                          >= lengths[None, :])  # (max_len, batch_size)
         # Redundant for the current encoders, which handle padding themselves.
         # Keep zero padding to match the original collator. This assumes every

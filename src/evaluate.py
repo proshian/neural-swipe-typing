@@ -50,7 +50,7 @@ def read_prediction(prediction_path: str) -> PredictionResult:
 def get_labels_from_ds_path(dataset_path: str, gnames_to_include: List[str]) -> List[str]:
     with pa.memory_map(dataset_path, "r") as source:
         table = pa.ipc.open_file(source).read_all()
-        selected = pc.is_in(table["grid_name"], value_set=pa.array(gnames_to_include, pa.string()))
+        selected = pc.is_in(table["layout_name"], value_set=pa.array(gnames_to_include, pa.string()))
         words = table["word"].filter(selected)
         if words.null_count:
             raise ValueError(f"{dataset_path}: {words.null_count} selected swipes have no target word")
