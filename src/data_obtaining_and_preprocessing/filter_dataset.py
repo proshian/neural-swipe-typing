@@ -2,16 +2,14 @@ from typing import Dict, List, Optional
 import json
 import os
 import argparse
+from math import dist
 
 from data_obtaining_and_preprocessing.swipe_validity import (
     monotoniacally_increases, 
     points_not_too_far, 
-    over_two_points_in_each_segment
-)
-from grid_processing_utils import (
+    over_two_points_in_each_segment,
     get_label_to_key_map,
-    get_kb_key_center,
-    distance
+    get_kb_key_center
 )
 
 from tqdm import tqdm
@@ -110,9 +108,9 @@ def main():
     # Calculate max_dist for `default` grid 
     grid_name = 'default'
     label2key = get_label_to_key_map(grids[grid_name]['keys'])
-    max_dist = distance(
-        *get_kb_key_center(label2key['ф']['hitbox']),
-        *get_kb_key_center(label2key['ц']['hitbox'])
+    max_dist = dist(
+        get_kb_key_center(label2key['ф']['hitbox']),
+        get_kb_key_center(label2key['ц']['hitbox'])
     )
 
     FULL_TRAIN_DATASET_LENGTH = 6_000_000
