@@ -6,7 +6,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor
 
-from ns_tokenizers import CharLevelTokenizerv2
+from ns_tokenizers import CharLevelTokenizer
 from model import EncoderDecoderTransformerLike
 from logit_processors import LogitProcessor
 
@@ -28,7 +28,7 @@ class WordGenerator(ABC):
     def __init__(
         self,
         model: EncoderDecoderTransformerLike,
-        tokenizer: CharLevelTokenizerv2,
+        tokenizer: CharLevelTokenizer,
         device,
         logit_processor: Optional[LogitProcessor] = None,
     ):
@@ -52,7 +52,7 @@ class GreedyGenerator(WordGenerator):
     def __init__(
         self,
         model: EncoderDecoderTransformerLike,
-        tokenizer: CharLevelTokenizerv2,
+        tokenizer: CharLevelTokenizer,
         device,
         logit_processor: Optional[LogitProcessor] = None,
         max_steps_n: int = 35,
@@ -99,7 +99,7 @@ class BeamGenerator(WordGenerator):
     def __init__(
         self,
         model: EncoderDecoderTransformerLike,
-        tokenizer: CharLevelTokenizerv2,
+        tokenizer: CharLevelTokenizer,
         device,
         logit_processor: Optional[LogitProcessor] = None,
         max_steps_n: int = 35,
@@ -221,7 +221,7 @@ class GreedyGeneratorBatched(WordGenerator):
     def __init__(
         self,
         model: EncoderDecoderTransformerLike,
-        tokenizer: CharLevelTokenizerv2,
+        tokenizer: CharLevelTokenizer,
         device,
         logit_processor: Optional[LogitProcessor] = None,
         max_steps_n: int = 35,
@@ -288,7 +288,7 @@ class GreedyGeneratorBatched(WordGenerator):
 
 def generator_factory(generator_name: str,
                       model: EncoderDecoderTransformerLike,
-                      subword_tokenizer: CharLevelTokenizerv2,
+                      subword_tokenizer: CharLevelTokenizer,
                       device: str,
                       logit_processor: Optional[LogitProcessor] = None,
                       generator_params: Optional[dict] = None
