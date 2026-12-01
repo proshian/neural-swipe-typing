@@ -1,6 +1,7 @@
 /key_bounding_boxes.json
 /gridname_to_grid.json
 /gridname_to_grid__fixed.json
+/layouts.json
 /info.txt
 /test.jsonl
 /test_default_predictions.txt

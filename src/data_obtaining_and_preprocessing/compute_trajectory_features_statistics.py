@@ -7,7 +7,6 @@ from torch.utils.data import DataLoader
 
 from arrow_dataset import ArrowSwipeDataset, identity_function as identity_collate
 from feature_extraction.swipe_feature_extractors import TrajectoryFeatureExtractor
-from feature_extraction.normalizers import identity_function
 
 STAT_KEYS = ["dt", "velocity_x", "velocity_y", "acceleration_x", "acceleration_y"]
 
@@ -55,13 +54,6 @@ def make_trajectory_extractor():
         include_dt=True,
         include_velocities=True,
         include_accelerations=True,
-        x_normalizer = identity_function,
-        y_normalizer = identity_function,
-        dt_normalizer = identity_function,
-        velocity_x_normalizer = identity_function,
-        velocity_y_normalizer = identity_function,
-        acceleration_x_normalizer = identity_function,
-        acceleration_y_normalizer = identity_function
     )
 
 
@@ -74,7 +66,7 @@ def compute_statistics(arrow_path, output_json, num_workers, batch_size) -> None
                             collate_fn=identity_collate)
     for batch in tqdm(dataloader, desc="Computing statistics"):
         lengths = batch["lengths"]
-        x, y, t = batch["xyt"].float().transpose(1, 2).unbind(0)
+        x, y, t = (batch[axis].double().T for axis in ("x", "y", "t"))
         features, = feature_extractor(x, y, t, lengths)
         positions = torch.arange(x.size(0))[:, None]
         # dt needs a previous point. Central differences also need a next point.

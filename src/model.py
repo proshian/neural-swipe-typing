@@ -8,6 +8,7 @@ from modules.positional_encodings import SinusoidalPositionalEncoding
 from modules.swipe_point_embedder_factory import swipe_point_embedder_factory
 from modules.encoder_factory import encoder_factory
 from modules.decoder_factory import decoder_factory
+from ns_tokenizers import KeyboardTokenizer
 
 
 
@@ -187,7 +188,10 @@ def get_model_from_configs(
     max_out_seq_len: int,
     d_model: int,
     device: torch.device | str | None = None,
-    weights_path: str | None = None
+    weights_path: str | None = None,
+    *,
+    grid: dict | None = None,
+    keyboard_tokenizer: KeyboardTokenizer | None = None,
 ) -> EncoderDecoderTransformerLike:
     """
     Meta-factory that assembles a complete model from component configs.
@@ -227,7 +231,7 @@ def get_model_from_configs(
     device = _get_device(device)
 
     # Create all components via factories
-    input_embedding = swipe_point_embedder_factory(input_embedding_config, device)
+    input_embedding = swipe_point_embedder_factory(input_embedding_config, device, grid, keyboard_tokenizer)
     encoder = encoder_factory(encoder_config, d_model, device)
     decoder = decoder_factory(decoder_config, d_model, device)
     word_char_embedding_model = get_word_char_embedder__vn1(

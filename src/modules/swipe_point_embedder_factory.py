@@ -8,16 +8,30 @@ from modules.swipe_point_embedders import (NearestEmbeddingWithPos,
                                            SeparateTrajAndTrainableWeightedEmbeddingWithPos,
                                            SeparateTrajAndTrainableWeightedEmbeddingWithPosV2,
                                            SeparateTrajAndNearestEmbeddingWithPos)
-from modules.spe_factory_utils import get_kb_centers_tensor
-from feature_extraction.normalizers import MinMaxNormalizer
+from ns_tokenizers import KeyboardTokenizer
 
 
 logger = logging.getLogger(__name__)
 
 
+def key_center(hitbox: dict) -> tuple[float, float]:
+    return ((hitbox["left"] + hitbox["right"]) / 2,
+            (hitbox["top"] + hitbox["bottom"]) / 2)
+
+
+def get_kb_centers_tensor(grid: dict, tokenizer: KeyboardTokenizer) -> torch.Tensor:
+    centers = torch.full((len(tokenizer), 2), -1.0)
+    for key in grid["keys"]:
+        x, y = key_center(key["hitbox"])
+        centers[tokenizer.get_token(key["label"])] = torch.tensor((x, y))
+    return centers
+
+
 def swipe_point_embedder_factory(
     config: dict,
-    device: Union[torch.device, str]
+    device: Union[torch.device, str],
+    grid: dict | None = None,
+    keyboard_tokenizer: KeyboardTokenizer | None = None,
 ) -> torch.nn.Module:
     """
     Factory function to create a swipe point embedder based on the configuration.
@@ -33,10 +47,11 @@ def swipe_point_embedder_factory(
         An instance of a swipe point embedder.
     """
     params = config['params']
+    n_keys = len(keyboard_tokenizer) if keyboard_tokenizer is not None else params['n_keys']
     
     if config['type'] == 'nearest':
         return NearestEmbeddingWithPos(
-            params['n_keys'],
+            n_keys,
             params['key_emb_size'],
             params['max_len'],
             device,
@@ -45,7 +60,7 @@ def swipe_point_embedder_factory(
     
     elif config['type'] == 'separate_traj_and_weighted':
         return SeparateTrajAndWEightedEmbeddingWithPos(
-            params['n_keys'],
+            n_keys,
             params['key_emb_size'],
             params['max_len'],
             device,
@@ -54,7 +69,7 @@ def swipe_point_embedder_factory(
     
     elif config['type'] == 'separate_traj_and_nearest':
         return SeparateTrajAndNearestEmbeddingWithPos(
-            params['n_keys'],
+            n_keys,
             params['key_emb_size'],
             params['max_len'],
             device,
@@ -64,22 +79,9 @@ def swipe_point_embedder_factory(
     # TODO: leave only one of the two 'separate_traj_and_trainable_weighted' options (the one that works better)
     elif config['type'] == 'separate_traj_and_trainable_weighted' or config['type'] == 'separate_traj_and_trainable_weighted_v2':
 
-        kb_x_normalizer = MinMaxNormalizer(
-            params['kb_x_min'],
-            params['kb_x_max']
-        )
-        kb_y_normalizer = MinMaxNormalizer(
-            params['kb_y_min'],
-            params['kb_y_max']
-        )
-        
-        key_centers = get_kb_centers_tensor(
-            params['grid_path'],
-            params['grid_name'],
-            params['kb_tokenizer_json_path'],
-            kb_x_normalizer,
-            kb_y_normalizer
-        )
+        if grid is None or keyboard_tokenizer is None:
+            raise ValueError("Trainable key weights require a layout and keyboard tokenizer")
+        key_centers = get_kb_centers_tensor(grid, keyboard_tokenizer)
 
         logger.debug(f"Key centers tensor shape: {key_centers.shape}")
         logger.debug(f"Key centers tensor: {key_centers}")
@@ -93,7 +95,7 @@ def swipe_point_embedder_factory(
         }
         
         return class_map[config['type']](
-            params['n_keys'],
+            n_keys,
             params['key_emb_size'],
             params['max_len'],
             device,

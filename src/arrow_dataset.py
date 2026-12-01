@@ -19,7 +19,7 @@ from torch import Tensor
 from torch.utils.data import Dataset
 
 from feature_extraction.swipe_feature_extractors import SwipeFeatureExtractor
-from ns_tokenizers import CharLevelTokenizerv2
+from ns_tokenizers import CharLevelTokenizer
 
 
 logger = logging.getLogger(__name__)
@@ -38,7 +38,7 @@ class ArrowSwipeDataset(Dataset):
     PyTorch's TensorDict docs show the same pattern with an identity collator.
     https://docs.pytorch.org/tensordict/main/data_loading.html
     """
-    def __init__(self, arrow_path: str, word_tokenizer: CharLevelTokenizerv2 | None = None,
+    def __init__(self, arrow_path: str, word_tokenizer: CharLevelTokenizer | None = None,
                  grid_name: str | None = None) -> None:
         """
         word_tokenizer: omit when only raw coordinates are needed.

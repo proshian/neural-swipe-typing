@@ -18,7 +18,7 @@ from arrow_dataset import ArrowSwipeDataset
 from feature_extraction.swipe_feature_extractor_factory import swipe_feature_extractor_factory
 from logit_processors import VocabularyLogitProcessor
 from model import get_model_from_configs
-from ns_tokenizers import CharLevelTokenizerv2, KeyboardTokenizer
+from ns_tokenizers import CharLevelTokenizer, KeyboardTokenizer
 from train import validate_d_model
 from word_generators import generator_factory
 
@@ -35,13 +35,12 @@ TRAIN_KEYS_FOR_PREDICT  = frozenset([
     'max_out_seq_len',
 
     'grid_name',
+    'keyboard_tokenizer_labels',
 
     # Data paths (for tokenizers, grids, normalization stats)
     'grids_path',
-    'keyboard_tokenizer_path',
     'vocab_path',
     'trajectory_features_statistics_path',
-    'bounding_boxes_path',
 
     'experiment_name',
 ])
@@ -94,8 +93,10 @@ def worker_init(word_generator, dataset, feature_extractor):
 
 @torch.inference_mode()
 def predict_swipe(i, dataset, feature_extractor, word_generator):
-    x, y, t = dataset[i]["xyt"][:, 0].float().unbind(0)
-    return word_generator(feature_extractor(x, y, t))
+    swipe = dataset[i]
+    x, y, t = (swipe[axis][0].float() for axis in ("x", "y", "t"))
+    aspect_ratio = swipe["width"][0] / swipe["height"][0]
+    return word_generator(feature_extractor(x, y, t, aspect_ratio=aspect_ratio))
 
 def worker_predict(i: int) -> List[Tuple[float, str]]:
     """The prediction function executed by each worker."""
@@ -145,23 +146,19 @@ def main(cfg: DictConfig) -> None:
     device = torch.device(cfg.device)
     dataset = ArrowSwipeDataset(resolve_path(cfg.data_path), grid_name=cfg.grid_name)
 
-    subword_tokenizer = CharLevelTokenizerv2(resolve_path(cfg.vocab_path))
-    keyboard_tokenizer = KeyboardTokenizer(resolve_path(cfg.keyboard_tokenizer_path))
-
+    subword_tokenizer = CharLevelTokenizer(resolve_path(cfg.vocab_path))
     grids = read_json(resolve_path(cfg.grids_path))
     grid = grids[cfg.grid_name]
+    keyboard_tokenizer = KeyboardTokenizer(cfg.keyboard_tokenizer_labels)
 
     feature_extractor_config = OmegaConf.to_container(cfg.feature_extractor, resolve=True)
     trajectory_stats = read_json(resolve_path(cfg.trajectory_features_statistics_path))
-    bounding_boxes = read_json(resolve_path(cfg.bounding_boxes_path))
 
     feature_extractor = swipe_feature_extractor_factory(
         grid=grid,
         keyboard_tokenizer=keyboard_tokenizer,
         trajectory_features_statistics=trajectory_stats,
-        bounding_boxes=bounding_boxes,
-        grid_name=cfg.grid_name,
-        component_configs=feature_extractor_config
+        component_configs=feature_extractor_config,
     )
 
     # Load all component configs
@@ -187,7 +184,9 @@ def main(cfg: DictConfig) -> None:
         max_out_seq_len=cfg.max_out_seq_len,
         d_model=d_model,
         device=device,
-        weights_path=resolve_path(cfg.model_weights_path)
+        weights_path=resolve_path(cfg.model_weights_path),
+        grid=grid,
+        keyboard_tokenizer=keyboard_tokenizer,
     )
     model.eval()
 

@@ -20,7 +20,7 @@ from hydra.core.hydra_config import HydraConfig
 from omegaconf import DictConfig, OmegaConf
 
 from arrow_dataset import ArrowSwipeDataset, BatchFeatureBuilder, identity_function
-from ns_tokenizers import CharLevelTokenizerv2, KeyboardTokenizer
+from ns_tokenizers import CharLevelTokenizer, KeyboardTokenizer
 from feature_extraction.swipe_feature_extractor_factory import swipe_feature_extractor_factory
 from feature_extraction.swipe_feature_extractors import MultiFeatureExtractor, TrajectoryFeatureExtractor
 from pl_module import LitNeuroswipeModel
@@ -267,7 +267,7 @@ class GpuFeaturesDataModule(LightningDataModule):
 
 
 def get_dataloaders(cfg: DictConfig, original_cwd: str,
-                    word_tokenizer: CharLevelTokenizerv2) -> tuple[DataLoader, DataLoader]:
+                    word_tokenizer: CharLevelTokenizer) -> tuple[DataLoader, DataLoader]:
     """Loaders of raw trajectory batches from the memory-mapped Arrow datasets."""
     num_workers = cfg.dataloader_num_workers
     loaders = []
@@ -377,14 +377,11 @@ def main(cfg: DictConfig) -> None:
     grids = read_json(resolve_path(cfg.grids_path, original_cwd))
     grid = grids[cfg.grid_name]
     trajectory_features_statistics = read_json(resolve_path(cfg.trajectory_features_statistics_path, original_cwd))
-    bounding_boxes = read_json(resolve_path(cfg.bounding_boxes_path, original_cwd))
-
-    keyboard_tokenizer = KeyboardTokenizer(resolve_path(cfg.keyboard_tokenizer_path, original_cwd))
-    word_tokenizer = CharLevelTokenizerv2(resolve_path(cfg.vocab_path, original_cwd))
+    keyboard_tokenizer = KeyboardTokenizer(cfg.keyboard_tokenizer_labels)
+    word_tokenizer = CharLevelTokenizer(resolve_path(cfg.vocab_path, original_cwd))
     word_pad_idx = word_tokenizer.char_to_idx['<pad>']
 
-    path_to_continue_checkpoint = cfg.get("path_to_continue_checkpoint", None)
-
+    path_to_continue_checkpoint = cfg.get("path_to_continue_checkpoint")
 
     resume_run_dir = get_resume_run_dir(path_to_continue_checkpoint, original_cwd)
 
@@ -398,7 +395,7 @@ def main(cfg: DictConfig) -> None:
 
     feature_extractor = swipe_feature_extractor_factory(
         grid, keyboard_tokenizer, trajectory_features_statistics,
-        bounding_boxes, cfg.grid_name, feature_extractor_config)
+        feature_extractor_config)
 
     train_loader, val_loader = get_dataloaders(cfg, original_cwd, word_tokenizer)
     datamodule = GpuFeaturesDataModule(
@@ -430,6 +427,7 @@ def main(cfg: DictConfig) -> None:
 
     resolved_cfg = OmegaConf.to_container(cfg, resolve=True)
     run_state = collect_run_state(resolved_cfg, Path(original_cwd))
+    labels_path = run_dir / "keyboard_tokenizer_labels.json"
 
     if resume_run_dir is not None:
         # A resume is only a continuation if it runs the same code on the same
@@ -456,6 +454,7 @@ def main(cfg: DictConfig) -> None:
             # Kept beside the original rather than replacing it, so the run
             # directory records every config it was actually trained with.
             OmegaConf.save(cfg, run_dir / f"config.resume-{resume_index}.yaml")
+            labels_path = run_dir / f"keyboard_tokenizer_labels.resume-{resume_index}.json"
     else:
         # Save as YAML (Hydra native)
         OmegaConf.save(cfg, run_dir / "config.yaml")
@@ -465,6 +464,15 @@ def main(cfg: DictConfig) -> None:
             json.dump(resolved_cfg, f, indent=4, ensure_ascii=False)
 
         save_initial_run_state(run_dir, run_state)
+
+    labels = resolved_cfg["keyboard_tokenizer_labels"]
+    if labels_path.exists():
+        if read_json(labels_path) != labels:
+            raise ValueError(f"Keyboard tokenizer labels mismatch: {labels_path}")
+    else:
+        with labels_path.open("w", encoding="utf-8") as f:
+            json.dump(labels, f, indent=2, ensure_ascii=False)
+            f.write("\n")
 
     callbacks = get_callbacks(
         str(run_dir), experiment_name, cfg.early_stopping,
@@ -502,7 +510,9 @@ def main(cfg: DictConfig) -> None:
         n_word_tokens=len(word_tokenizer.char_to_idx),
         max_out_seq_len=cfg.max_out_seq_len,
         d_model=d_model,
-        device=cfg.device
+        device=cfg.device,
+        grid=grid,
+        keyboard_tokenizer=keyboard_tokenizer,
     )
 
     pl_model = LitNeuroswipeModel(
