@@ -5,7 +5,7 @@ from collections import defaultdict
 import torch
 from torch import Tensor
 
-from ns_tokenizers import CharLevelTokenizerv2
+from ns_tokenizers import CharLevelTokenizer
 
 
 class LogitProcessor(ABC):
@@ -18,7 +18,7 @@ class VocabularyLogitProcessor(LogitProcessor):
     """
     Mask out the tokens that can't follow the generated prefix.
     """
-    def __init__(self, tokenizer: CharLevelTokenizerv2, 
+    def __init__(self, tokenizer: CharLevelTokenizer,
                  vocab: List[str], max_token_id: int) -> None:
         """
         Arguments:
