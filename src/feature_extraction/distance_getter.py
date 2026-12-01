@@ -1,112 +1,89 @@
-from typing import Tuple
-
 import torch
 from torch import Tensor
 
-from grid_processing_utils import get_kb_label
 from ns_tokenizers import KeyboardTokenizer
 
 
-def compute_pairwise_distances(dots: Tensor, centers: Tensor) -> Tensor:
-    """
-    Arguments:
-    ----------
-    dots: Tensor
-        Dots tensor. dots.shape = (*DOT_DIMS, 2). DOT_DIMS: tuple = (S1, S2, S3, ... SD).
-    centers: Tensor
-        Centers tensor. centers.shape = (K, 2). K is number of centers.
+def key_center(hitbox: dict) -> tuple[float, float]:
+    return ((hitbox["left"] + hitbox["right"]) / 2,
+            (hitbox["top"] + hitbox["bottom"]) / 2)
 
-    Returns:
-    --------
+
+def compute_pairwise_distances(points: Tensor, centers: Tensor) -> Tensor:
+    """Compute Euclidean distances from each point to every center.
+
+    Parameters
+    ----------
+    points : Tensor
+        Shape (*POINT_DIMS, 2), where POINT_DIMS = (S1, S2, ..., SD).
+    centers : Tensor
+        Shape (*CENTER_DIMS, K, 2), where K is the number of centers.
+        CENTER_DIMS must be broadcastable with POINT_DIMS.
+
+    Returns
+    -------
     Tensor
-        Distance tensor. Distance tensor.shape = (*DOT_DIMS, K).
-        euclidean distance is used.
-    
-    Example:
+        Euclidean distances of shape (*BROADCAST_DIMS, K), where
+        BROADCAST_DIMS is the broadcasted shape of POINT_DIMS and CENTER_DIMS.
+
+    Examples
     --------
-    dots = torch.tensor([[1, 2], [3, 4], [5, 6]])
-    centers = torch.tensor([[1, 2], [3, 4]])
-    distance(dots, centers) -> torch.tensor([[0, 8], [8, 0], [32, 8]])
+    >>> points = torch.rand(100, 32, 2)  # (T, B, 2)
+    >>> centers = torch.rand(32, 26, 2)  # (B, K, 2)
+    >>> compute_pairwise_distances(points, centers).shape
+    torch.Size([100, 32, 26])
     """
-    # (*DOT_DIMS, 1, 2)
-    dots_exp = dots.unsqueeze(-2)
-    # (K, 2) -> (1, 1, ..., 1, K, 2)
-    centers_exp = centers.view(*([1] * (dots.dim() - 1)), *centers.shape) 
-    return torch.sqrt(torch.pow((centers_exp - dots_exp), 2).sum(dim=-1))
+    # Broadcast (*CENTER_DIMS, K, 2) and (*POINT_DIMS, 1, 2)
+    # to (*BROADCAST_DIMS, K, 2).
+    return (centers - points.unsqueeze(-2)).square().sum(dim=-1).sqrt()
 
 
 class DistanceGetter(torch.nn.Module):
-    """
-    Computes distances from coordinates to key centers.
-    Handles missing keys via masking.
-    """
+    """Measure distances to key centers on a height-normalized, aspect-ratio-preserving canvas."""
 
-    def __init__(self,
-                 grid: dict,
-                 tokenizer: KeyboardTokenizer,
-                 missing_distance_val: float = float('inf')) -> None:
-        """
-        Arguments:
-        ----------
-        grid: dict
-        tokenizer: KeyboardTokenizer
-        missing_distance_val: float
-            Value to fill for distances to keys that are not present in the grid.
-            Defaults to +inf.
-        """
+    def __init__(self, grid: dict, tokenizer: KeyboardTokenizer,
+                 missing_distance_val: float = float("inf")) -> None:
         super().__init__()
         self.missing_distance_val = missing_distance_val
-        centers, mask = self._get_centers(grid, tokenizer)
-        self.register_buffer('centers', centers)
-        self.register_buffer('mask', mask)
+        # Centers inherit the normalized coordinates of the hitboxes in layouts.json.
+        centers, mask = self._compute_centers_and_mask(grid, tokenizer)
+        self.register_buffer("centers", centers)
+        self.register_buffer("mask", mask)
 
-    def _get_centers(self, grid: dict, 
-                     tokenizer: KeyboardTokenizer
-                     ) -> Tuple[Tensor, Tensor]:
-        """
-        Returns:
-        --------
-        centers: 
-            Tensor of shape (vocab_size, 2)
-        mask: 
-            BoolTensor of shape (vocab_size,) — True where center is missing
-        """
-        known_non_special_token_ids = tokenizer.get_all_non_special_token_ids()
-        
-        centers = torch.empty((len(tokenizer), 2),
-                             dtype=torch.float32)
-
-        present_tokens = set()
-
-        for key in grid['keys']:
-            label = get_kb_label(key)
-            token = tokenizer.get_token(label)
-            if token in known_non_special_token_ids:
-                hb = key['hitbox']
-                centers[token] = torch.tensor(
-                    [hb['x'] + hb['w'] / 2, hb['y'] + hb['h'] / 2],
-                )
-                present_tokens.add(token)
-
-        mask = torch.ones((len(tokenizer),), dtype=torch.bool)
-        mask[torch.tensor(list(present_tokens))] = False
-
+    def _compute_centers_and_mask(
+        self, grid: dict, tokenizer: KeyboardTokenizer
+    ) -> tuple[Tensor, Tensor]:
+        centers = torch.zeros((len(tokenizer), 2), dtype=torch.float32)
+        mask = torch.ones(len(tokenizer), dtype=torch.bool)
+        for key in grid["keys"]:
+            token = tokenizer.get_token(key["label"])
+            x, y = key_center(key["hitbox"])
+            centers[token] = torch.tensor((x, y))
+            mask[token] = False
         return centers, mask
 
-    def forward(self, coords: Tensor) -> Tensor:
-        """
-        Arguments:
-        ----------
-        coords: Tensor
-            Coordinates tensor of shape (..., 2)
+    def forward(self, coords: Tensor, aspect_ratio: Tensor) -> Tensor:
+        """Return one distance per key ID for each normalized point.
 
-        Returns:
-        --------
-        distances: Tensor
-            Tensor of shape (..., K), 
-            where K is the (max token id + 1) among key_labels_of_interest.
+        Parameters
+        ----------
+        coords : Tensor
+            Shape (T, 2) for one swipe or (T, B, 2) for a batch, where T
+            is the number of points and B is the batch size.
+        aspect_ratio : Tensor
+            Width divided by height, as a scalar with shape () for one
+            swipe or a vector with shape (B,) for a batch.
+
+        Returns
+        -------
+        Tensor
+            Shape (T, K) or (T, B, K), where K is the number of key IDs.
         """
-        coords = coords.to(dtype=torch.float32)
-        dists = compute_pairwise_distances(coords, self.centers)  # (..., K)
-        dists[..., self.mask] = self.missing_distance_val
-        return dists
+        # Rescale coordinates to a canvas of width aspect_ratio and height 1.
+        scale = torch.stack((aspect_ratio, torch.ones_like(aspect_ratio)), dim=-1)
+        # Broadcast (T, B, 2) and (B, 2) to (T, B, 2).
+        points = coords.float() * scale
+        # Broadcast (K, 2) and (B, 1, 2) to (B, K, 2).
+        centers = self.centers * scale.unsqueeze(-2)
+        distances = compute_pairwise_distances(points, centers)
+        return distances.masked_fill(self.mask, self.missing_distance_val)

@@ -1,11 +1,8 @@
 import argparse
 import json
-from typing import Dict, Set
-
-from grid_processing_utils import get_kb_label
 
 
-def compute_bounding_box(grid: Dict, labels_of_interest: Set[str]) -> Dict:
+def compute_bounding_box(grid: dict, labels_of_interest: set[str]) -> dict | None:
     """
     Computes the bounding box for keys in the grid with labels in labels_of_interest.
 
@@ -24,7 +21,7 @@ def compute_bounding_box(grid: Dict, labels_of_interest: Set[str]) -> Dict:
     
     found = False
     for key in grid['keys']:
-        label = get_kb_label(key)
+        label = key.get('label', key.get('action'))
         
         if label in labels_of_interest:
             found = True
